@@ -1,33 +1,23 @@
 import type { Metadata } from "next";
-import { Cormorant_Garamond, JetBrains_Mono, Manrope } from "next/font/google";
+import { Cormorant_Garamond, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
-
-const uiSans = Manrope({
-  variable: "--font-ui-sans",
-  subsets: ["latin"],
-});
 
 const uiMono = JetBrains_Mono({
   variable: "--font-ui-mono",
   subsets: ["latin"],
+  display: "swap",
 });
 
 const uiDisplay = Cormorant_Garamond({
   variable: "--font-ui-display",
   subsets: ["latin"],
   weight: ["500", "600", "700"],
+  display: "swap",
 });
 
-const bodyClassName = [
-  uiSans.variable,
-  uiMono.variable,
-  uiDisplay.variable,
-  "antialiased",
-].join(" ");
-
 export const metadata: Metadata = {
-  title: "xuxuxu",
-  description: "一些好玩的小作品。",
+  title: "xuxuxu.com",
+  description: "xuxuxu.com — minimal terminal index",
 };
 
 export default function RootLayout({
@@ -36,8 +26,10 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
-      <body className={bodyClassName}>{children}</body>
+    <html lang="zh-CN">
+      <body className={`${uiMono.variable} ${uiDisplay.variable} antialiased bg-[#06080a] text-slate-200`}>
+        {children}
+      </body>
     </html>
   );
 }

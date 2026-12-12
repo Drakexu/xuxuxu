@@ -1,9 +1,0 @@
-{
-  "last_updated": "2026-04-08T17:23:44.273962+00:00",
-  "account_id": 1,
-  "source": "dual_track",
-  "tracks": {
-    "daily": "db_paper_broker",
-    "intraday": "alpaca_paper_broker"
-  }
-}
