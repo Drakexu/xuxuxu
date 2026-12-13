@@ -19,11 +19,15 @@ export interface SessionEntry {
   person_id: string;
   name_at_time: string;
   source: "ocr" | "manual";
+  /** Earned +1 bonus point on the post-battle VIP leaderboard */
+  vip?: boolean;
 }
 
 export interface AttendanceShot {
   id: string;
   squad?: string;
+  /** "roster" (default team roster) or "vip" (post-battle VIP leaderboard) */
+  kind?: "roster" | "vip";
   captured_at: string;
   image_url: string;
   names: string[];
@@ -37,6 +41,7 @@ export interface AuditLogItem {
   type:
     | "add_member"
     | "remove_member"
+    | "toggle_vip"
     | "create_session"
     | "add_shot"
     | "replace_shot"
@@ -190,6 +195,7 @@ export function normalizeStore(raw: unknown): AttendanceStore {
           person_id: pid,
           name_at_time: String(e.name_at_time || mapNow.get(pid)?.name || "").trim(),
           source: e.source === "manual" ? "manual" : "ocr",
+          ...(e.vip ? { vip: true } : {}),
         });
       }
     } else if (Array.isArray(s.members)) {
@@ -237,6 +243,7 @@ export function normalizeStore(raw: unknown): AttendanceStore {
             return {
               id: String(sh.id || genId("shot")),
               squad: sh.squad ? String(sh.squad) : undefined,
+              ...(sh.kind === "vip" ? { kind: "vip" as const } : {}),
               captured_at: String(sh.captured_at || s.started_at || nowIso),
               image_url: String(sh.image_url || ""),
               names: Array.isArray(sh.names) ? dedupeStrings(sh.names) : [],

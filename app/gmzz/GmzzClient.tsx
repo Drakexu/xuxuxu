@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Star,
   Trash2,
   Unlock,
   Upload,
@@ -47,6 +48,7 @@ interface SessionEntry {
   person_id: string;
   name_at_time: string;
   source: "ocr" | "manual";
+  vip?: boolean;
 }
 
 type NormBox = [number, number, number, number]; // [x, y, w, h] in 0..1
@@ -54,6 +56,7 @@ type NormBox = [number, number, number, number]; // [x, y, w, h] in 0..1
 interface AttendanceShot {
   id: string;
   squad?: string;
+  kind?: "roster" | "vip";
   captured_at: string;
   image_url: string;
   names: string[];
@@ -100,6 +103,8 @@ interface MemberStat {
   name: string;
   aliases: string[];
   count: number;
+  vipCount: number;
+  score: number;
   missed: number;
   rate: number;
   lastDate: string;
@@ -122,7 +127,7 @@ interface ReasonDialogState {
 }
 
 type DatePreset = "all" | "week" | "month" | "custom";
-type SortField = "count" | "rate" | "lastDate" | "name";
+type SortField = "score" | "count" | "vipCount" | "rate" | "lastDate" | "name";
 type ViewMode = "members" | "sessions" | "logs" | "trash";
 
 const ADMIN_STORAGE_KEY = "gmzz_admin_token_v1";
@@ -321,7 +326,7 @@ export default function GmzzClient() {
   const [customEnd, setCustomEnd] = useState("");
   const [tagFilter, setTagFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [sortField, setSortField] = useState<SortField>("count");
+  const [sortField, setSortField] = useState<SortField>("score");
   const [sortAsc, setSortAsc] = useState(false);
 
   // Interactive viewer state
@@ -369,6 +374,7 @@ export default function GmzzClient() {
   // Modal 4: Upload shot to existing session (or replace an existing incomplete shot!)
   const [shotTargetSession, setShotTargetSession] = useState<AttendanceSession | null>(null);
   const [replaceTargetShot, setReplaceTargetShot] = useState<AttendanceShot | null>(null);
+  const [shotKind, setShotKind] = useState<"roster" | "vip">("roster");
   const [shotSquadLabel, setShotSquadLabel] = useState("补录截图");
   const [shotNote, setShotNote] = useState("");
   const shotFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -502,16 +508,17 @@ export default function GmzzClient() {
 
   const memberStats = useMemo<MemberStat[]>(() => {
     const totalSess = filteredSessions.length;
-    const map = new Map<string, { attended: Set<string>; lastDate: string }>();
+    const map = new Map<string, { attended: Set<string>; vipSessions: Set<string>; lastDate: string }>();
 
     for (const sess of filteredSessions) {
       for (const e of sess.entries || []) {
         let rec = map.get(e.person_id);
         if (!rec) {
-          rec = { attended: new Set<string>(), lastDate: sess.started_at };
+          rec = { attended: new Set<string>(), vipSessions: new Set<string>(), lastDate: sess.started_at };
           map.set(e.person_id, rec);
         }
         rec.attended.add(sess.id);
+        if (e.vip) rec.vipSessions.add(sess.id);
         if (new Date(sess.started_at).getTime() > new Date(rec.lastDate).getTime()) {
           rec.lastDate = sess.started_at;
         }
@@ -530,11 +537,14 @@ export default function GmzzClient() {
         if (!hitName && !hitAlias) continue;
       }
       const count = rec.attended.size;
+      const vipCount = rec.vipSessions.size;
       list.push({
         personId: pid,
         name,
         aliases,
         count,
+        vipCount,
+        score: count + vipCount,
         missed: Math.max(0, totalSess - count),
         rate: totalSess > 0 ? (count / totalSess) * 100 : 0,
         lastDate: rec.lastDate,
@@ -544,8 +554,11 @@ export default function GmzzClient() {
 
     list.sort((a, b) => {
       let cmp = 0;
-      if (sortField === "count") cmp = a.count - b.count || a.name.localeCompare(b.name, "zh-CN");
-      else if (sortField === "rate") cmp = a.rate - b.rate || a.count - b.count;
+      if (sortField === "score")
+        cmp = a.score - b.score || a.vipCount - b.vipCount || a.count - b.count || a.name.localeCompare(b.name, "zh-CN");
+      else if (sortField === "count") cmp = a.count - b.count || a.score - b.score || a.name.localeCompare(b.name, "zh-CN");
+      else if (sortField === "vipCount") cmp = a.vipCount - b.vipCount || a.score - b.score || a.name.localeCompare(b.name, "zh-CN");
+      else if (sortField === "rate") cmp = a.rate - b.rate || a.score - b.score;
       else if (sortField === "lastDate")
         cmp = new Date(a.lastDate).getTime() - new Date(b.lastDate).getTime();
       else cmp = a.name.localeCompare(b.name, "zh-CN");
@@ -575,12 +588,14 @@ export default function GmzzClient() {
   };
 
   const exportCsv = () => {
-    const header = ["排名", "成员名称", "曾用名", "出勤次数", "总场次", "出勤率", "最近出勤"];
+    const header = ["排名", "成员名称", "曾用名", "总积分", "出勤分", "VIP加分", "总场次", "出勤率", "最近出勤"];
     const rows = memberStats.map((m, idx) => [
       String(idx + 1),
       m.name,
       m.aliases.join(" / "),
+      String(m.score),
       String(m.count),
+      String(m.vipCount),
       String(filteredSessions.length),
       `${m.rate.toFixed(1)}%`,
       formatDateTime(m.lastDate),
@@ -591,7 +606,7 @@ export default function GmzzClient() {
     a.href = URL.createObjectURL(blob);
     a.download = `诡秘之主_团队考勤_${toDayStr(new Date())}.csv`;
     a.click();
-    notify("已导出 CSV 卷宗");
+    notify("已导出 CSV 卷宗（含总积分与 VIP 加分）");
   };
 
   // Admin API helpers
@@ -615,8 +630,13 @@ export default function GmzzClient() {
     }
   };
 
-  const uploadShotFile = async (file: File, sessionId: string): Promise<{ url: string; sizeKb: number }> => {
-    const compressed = await prepareCompressedShotFile(file, autoCropUpload, 1280);
+  const uploadShotFile = async (
+    file: File,
+    sessionId: string,
+    cropOverride?: boolean
+  ): Promise<{ url: string; sizeKb: number }> => {
+    const shouldCrop = typeof cropOverride === "boolean" ? cropOverride : autoCropUpload;
+    const compressed = await prepareCompressedShotFile(file, shouldCrop, 1280);
     const fd = new FormData();
     fd.append("file", compressed);
     fd.append("session_id", sessionId);
@@ -823,13 +843,34 @@ export default function GmzzClient() {
     });
   };
 
+  const handleToggleMemberVip = async (personId: string, displayName: string, nextVip: boolean) => {
+    if (!adjustSession) return;
+    try {
+      await adminCall({
+        action: "adjust_session_member",
+        session_id: adjustSession.id,
+        op: "set_vip",
+        person_id: personId,
+        vip: nextVip,
+      });
+      notify(nextVip ? `已标【${displayName}】本场 VIP (+1分)` : `已取消【${displayName}】VIP 标记`);
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : "操作失败");
+    }
+  };
+
   // Attach or replace shot on existing session
   const handleAttachShotToSession = async (files: FileList | null) => {
     if (!shotTargetSession || !files || files.length === 0) return;
     setBusy(true);
     try {
+      const effectiveCrop = shotKind === "vip" ? false : autoCropUpload;
       if (replaceTargetShot) {
-        const { url, sizeKb } = await uploadShotFile(files[0], shotTargetSession.id);
+        const { url, sizeKb } = await uploadShotFile(
+          files[0],
+          shotTargetSession.id,
+          replaceTargetShot.kind === "vip" ? false : autoCropUpload
+        );
         await adminCall({
           action: "replace_session_shot",
           session_id: shotTargetSession.id,
@@ -846,14 +887,16 @@ export default function GmzzClient() {
       }
       let totalKb = 0;
       for (let i = 0; i < files.length; i++) {
-        const { url, sizeKb } = await uploadShotFile(files[i], shotTargetSession.id);
+        const { url, sizeKb } = await uploadShotFile(files[i], shotTargetSession.id, effectiveCrop);
         totalKb += sizeKb;
+        const defaultLbl = shotKind === "vip" ? "VIP榜" : "补录截图";
         const label =
-          files.length > 1 ? `${shotSquadLabel || "补录"}${i + 1}` : shotSquadLabel.trim() || "补录截图";
+          files.length > 1 ? `${shotSquadLabel || defaultLbl}${i + 1}` : shotSquadLabel.trim() || defaultLbl;
         await adminCall({
           action: "add_session_shot",
           session_id: shotTargetSession.id,
           image_url: url,
+          kind: shotKind,
           squad: label,
           note: shotNote.trim(),
         });
@@ -1382,8 +1425,9 @@ export default function GmzzClient() {
                 <span>共 {memberStats.length} 人 · 点击查红框原图</span>
                 <div className="inline-flex items-center gap-1">
                   {[
+                    { id: "score" as SortField, label: "总分" },
                     { id: "count" as SortField, label: "出勤" },
-                    { id: "lastDate" as SortField, label: "最近" },
+                    { id: "vipCount" as SortField, label: "VIP" },
                     { id: "name" as SortField, label: "名字" },
                   ].map((s) => (
                     <button
@@ -1429,16 +1473,16 @@ export default function GmzzClient() {
 
                     <div className="flex items-center gap-2.5 shrink-0">
                       <div className="text-right">
-                        <div className="font-mono text-xs">
-                          <span className="font-semibold text-[#dfba70]">{m.count}</span>
-                          <span className="text-[#786b58]">/{filteredSessions.length}</span>
-                          <span className="ml-1.5 text-[11px] text-[#c7b8a0]">{m.rate.toFixed(0)}%</span>
+                        <div className="font-mono text-xs flex items-center justify-end gap-1.5">
+                          <span className="font-bold text-[#f3d48c]">{m.score}分</span>
+                          {m.vipCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] px-1 py-0.5 rounded bg-[#2d2213] border border-[#6e5124] text-[#f5cd73]">
+                              ★{m.vipCount}
+                            </span>
+                          )}
                         </div>
-                        <div className="w-16 h-1 rounded-full bg-[#241e18] overflow-hidden mt-1 ml-auto">
-                          <div
-                            className="h-full rounded-full bg-gradient-to-r from-[#a87d32] to-[#e6c477]"
-                            style={{ width: `${Math.min(100, m.rate)}%` }}
-                          />
+                        <div className="font-mono text-[10px] text-[#8f816d] mt-0.5">
+                          出勤 {m.count}/{filteredSessions.length} · {m.rate.toFixed(0)}%
                         </div>
                       </div>
                       {isAdmin && (
@@ -1475,13 +1519,25 @@ export default function GmzzClient() {
                           成员 <SortIcon field="name" />
                         </th>
                         <th
-                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596]"
-                          onClick={() => toggleSort("count")}
+                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596] whitespace-nowrap"
+                          onClick={() => toggleSort("score")}
                         >
-                          出勤 <SortIcon field="count" />
+                          总积分 <SortIcon field="score" />
                         </th>
                         <th
-                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596] min-w-[140px]"
+                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596] whitespace-nowrap"
+                          onClick={() => toggleSort("count")}
+                        >
+                          出勤 (+1) <SortIcon field="count" />
+                        </th>
+                        <th
+                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596] whitespace-nowrap"
+                          onClick={() => toggleSort("vipCount")}
+                        >
+                          VIP (+1) <SortIcon field="vipCount" />
+                        </th>
+                        <th
+                          className="py-2.5 px-4 font-medium cursor-pointer hover:text-[#f1d596] min-w-[130px]"
                           onClick={() => toggleSort("rate")}
                         >
                           出勤率 <SortIcon field="rate" />
@@ -1516,8 +1572,21 @@ export default function GmzzClient() {
                             </div>
                           </td>
                           <td className="py-2.5 px-4 font-mono text-xs whitespace-nowrap">
-                            <span className="font-semibold text-[#dfba70]">{m.count}</span>
+                            <span className="font-bold text-[#f4d48e] text-sm">{m.score}</span>
+                            <span className="text-[#786b58] ml-0.5">分</span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-xs whitespace-nowrap">
+                            <span className="font-medium text-[#e6dac6]">{m.count}</span>
                             <span className="text-[#786b58]"> / {filteredSessions.length}</span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-xs whitespace-nowrap">
+                            {m.vipCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#2b2012] border border-[#6b4f23] text-[#f5cd73]">
+                                ★ {m.vipCount}
+                              </span>
+                            ) : (
+                              <span className="text-[#5e5344]">-</span>
+                            )}
                           </td>
                           <td className="py-2.5 px-4">
                             <div className="flex items-center gap-2">
@@ -1593,6 +1662,11 @@ export default function GmzzClient() {
                           <span className="text-xs font-mono text-[#8be0ae] bg-[#16271d] border border-[#2a523c] px-2 py-0.5 rounded-full">
                             {sess.entries.length} 人
                           </span>
+                          {sess.entries.some((e) => e.vip) && (
+                            <span className="text-xs font-mono text-[#f5cd73] bg-[#2a2012] border border-[#6b4f23] px-2 py-0.5 rounded-full">
+                              ★ VIP {sess.entries.filter((e) => e.vip).length} 人
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-[#8a7d6a] font-mono mt-1">
                           {formatDateTime(sess.started_at)}
@@ -1612,11 +1686,12 @@ export default function GmzzClient() {
                             className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-xs rounded-md bg-[#261f16] border border-[#4f3d26] text-[#f1d596] hover:bg-[#33291c] cursor-pointer"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
-                            加减人
+                            加减人/VIP
                           </button>
                           <button
                             onClick={() => {
                               setReplaceTargetShot(null);
+                              setShotKind("roster");
                               setShotTargetSession(sess);
                               setShotSquadLabel("补录截图");
                               setShotNote("");
@@ -1656,11 +1731,14 @@ export default function GmzzClient() {
                             onClick={() => setSelectedPersonId(e.person_id)}
                             title={renamed ? `本场当时名：${e.name_at_time}` : "点击查看红框定位截图"}
                             className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs border transition cursor-pointer ${
-                              e.source === "manual"
+                              e.vip
+                                ? "bg-[#2c2112] border-[#8c672c] text-[#f8d98b] hover:border-[#f5cd73]"
+                                : e.source === "manual"
                                 ? "bg-[#2a2013] border-[#6b4f27] text-[#f3d18d] hover:border-[#dfba70]"
                                 : "bg-[#1b1720] border-[#312822] text-[#e6dac6] hover:border-[#c8a258]/70 hover:text-[#f4d48e]"
                             }`}
                           >
+                            {e.vip && <span className="mr-1 text-[#f5cd73]">★</span>}
                             {curName}
                             {e.source === "manual" && <span className="ml-1 text-[10px] text-[#dfba70]">补</span>}
                           </button>
@@ -1697,7 +1775,14 @@ export default function GmzzClient() {
                                 />
                               </div>
                               <div className="px-2.5 py-1.5 text-[11px] text-[#a59680] flex items-center justify-between bg-[#120f15] border-t border-[#292119]">
-                                <span className="font-medium text-[#e2d2b7]">{sh.squad || `名单图 ${i + 1}`}</span>
+                                <span className="font-medium text-[#e2d2b7] inline-flex items-center gap-1.5">
+                                  {sh.kind === "vip" && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2d2111] border border-[#735322] text-[#f5cd73]">
+                                      ★ VIP榜
+                                    </span>
+                                  )}
+                                  <span>{sh.squad || (sh.kind === "vip" ? "VIP榜" : `名单图 ${i + 1}`)}</span>
+                                </span>
                                 <div className="flex items-center gap-2">
                                   {sh.names?.length > 0 && (
                                     <span className="font-mono text-[#dfba70]">{sh.names.length} 人</span>
@@ -1778,8 +1863,9 @@ export default function GmzzClient() {
                 )}
                 {selectedStat && (
                   <p className="text-xs text-[#a59680] mt-1 font-mono">
-                    出勤 <strong className="text-[#dfba70]">{selectedStat.count}</strong>/{filteredSessions.length} 场（
-                    {selectedStat.rate.toFixed(0)}%）
+                    总积分 <strong className="text-[#f4d48e]">{selectedStat.score} 分</strong>（出勤 {selectedStat.count}
+                    {selectedStat.vipCount > 0 ? ` + VIP ${selectedStat.vipCount}` : ""}）· 出勤率{" "}
+                    {selectedStat.rate.toFixed(0)}%
                   </p>
                 )}
               </div>
@@ -1809,7 +1895,10 @@ export default function GmzzClient() {
                 const attended = Boolean(entry);
                 const matchNames = new Set([selectedPerson.name, entry?.name_at_time || "", ...selectedPerson.aliases]);
                 const matchingShots = (sess.shots || []).filter(
-                  (sh) => Boolean(findPersonBoxInShot(sh, selectedPerson, entry)) || sh.names?.some((nm) => matchNames.has(nm))
+                  (sh) =>
+                    Boolean(findPersonBoxInShot(sh, selectedPerson, entry)) ||
+                    sh.names?.some((nm) => matchNames.has(nm)) ||
+                    (entry?.vip && sh.kind === "vip")
                 );
                 const showShots = matchingShots.length > 0 ? matchingShots : attended ? sess.shots || [] : [];
 
@@ -1844,13 +1933,20 @@ export default function GmzzClient() {
                             : ""}
                         </div>
                       </div>
-                      <span
-                        className={`text-[11px] font-medium px-2 py-0.5 rounded shrink-0 ${
-                          attended ? "bg-[#172b20] text-[#8be0ae] border border-[#2c5740]" : "bg-[#1e191f] text-[#7c6f5e]"
-                        }`}
-                      >
-                        {attended ? "实到" : "未到"}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {entry?.vip && (
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#2c2112] text-[#f5cd73] border border-[#735322]">
+                            ★ VIP +1
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded ${
+                            attended ? "bg-[#172b20] text-[#8be0ae] border border-[#2c5740]" : "bg-[#1e191f] text-[#7c6f5e]"
+                          }`}
+                        >
+                          {attended ? "实到 +1" : "未到"}
+                        </span>
+                      </div>
                     </div>
 
                     {showShots.length > 0 && (
@@ -2333,7 +2429,7 @@ export default function GmzzClient() {
 
             <div className="mt-3 flex-1 overflow-y-auto">
               <div className="text-xs font-medium text-[#a89a84] mb-2">
-                当前本场名单（{adjustSession.entries.length} 人）
+                当前本场名单（{adjustSession.entries.length} 人 · 点 ★ 切换 VIP +1 分）
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {adjustSession.entries.map((e) => {
@@ -2342,8 +2438,22 @@ export default function GmzzClient() {
                   return (
                     <span
                       key={e.person_id}
-                      className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md text-xs bg-[#1c1821] border border-[#342a21] text-[#e6dac6]"
+                      className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md text-xs border ${
+                        e.vip
+                          ? "bg-[#2a2012] border-[#785725] text-[#f7d88a]"
+                          : "bg-[#1c1821] border-[#342a21] text-[#e6dac6]"
+                      }`}
                     >
+                      <button
+                        onClick={() => handleToggleMemberVip(e.person_id, nm, !e.vip)}
+                        disabled={busy}
+                        className={`p-0.5 transition cursor-pointer ${
+                          e.vip ? "text-[#f5cd73]" : "text-[#5f5446] hover:text-[#dfba70]"
+                        }`}
+                        title={e.vip ? "点击取消本场 VIP (+1分)" : "点击标记本场 VIP (+1分)"}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${e.vip ? "fill-current" : ""}`} />
+                      </button>
                       <span>{nm}</span>
                       {e.source === "manual" && <span className="text-[10px] text-[#dfba70]">补</span>}
                       <button
@@ -2396,6 +2506,37 @@ export default function GmzzClient() {
               {replaceTargetShot && (
                 <div className="rounded-lg bg-[#110e14] border border-[#352b20] p-2.5 text-[11px] text-[#b4a690]">
                   选择新图片后会<strong className="text-[#f1d596]">直接替换原留档图</strong>，并记入变动记录。
+                </div>
+              )}
+              {!replaceTargetShot && (
+                <div>
+                  <label className="block text-[#a89a84] mb-1">截图类型</label>
+                  <div className="inline-flex rounded-lg bg-[#100d13] border border-[#2f251b] p-0.5 w-full">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShotKind("roster");
+                        if (shotSquadLabel === "VIP榜") setShotSquadLabel("补录截图");
+                      }}
+                      className={`flex-1 min-h-[32px] py-1 rounded-md font-medium transition cursor-pointer ${
+                        shotKind === "roster" ? "bg-[#2a2118] text-[#f1d596]" : "text-[#8e806b]"
+                      }`}
+                    >
+                      团队名单截图
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShotKind("vip");
+                        if (!shotSquadLabel || shotSquadLabel === "补录截图") setShotSquadLabel("VIP榜");
+                      }}
+                      className={`flex-1 min-h-[32px] py-1 rounded-md font-medium transition cursor-pointer ${
+                        shotKind === "vip" ? "bg-[#2a2118] text-[#f5cd73]" : "text-[#8e806b]"
+                      }`}
+                    >
+                      ★ 战后 VIP 榜截图
+                    </button>
+                  </div>
                 </div>
               )}
               <div>

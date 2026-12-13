@@ -63,7 +63,8 @@ export async function POST(req: NextRequest) {
         .filter((sh: Record<string, unknown>) => sh && typeof sh.image_url === "string" && sh.image_url)
         .map((sh: Record<string, unknown>, idx: number) => ({
           id: String(sh.id || genId(`shot${idx + 1}`)),
-          squad: sh.squad ? String(sh.squad).trim() : "补录截图",
+          squad: sh.squad ? String(sh.squad).trim() : sh.kind === "vip" ? "VIP榜" : "补录截图",
+          ...(sh.kind === "vip" ? { kind: "vip" as const } : {}),
           captured_at: String(sh.captured_at || startedAt),
           image_url: String(sh.image_url),
           names: Array.isArray(sh.names) ? dedupeStrings(sh.names as string[]) : [],
@@ -211,21 +212,50 @@ export async function POST(req: NextRequest) {
           },
           nowIso
         );
+      } else if (op === "set_vip") {
+        const targetPid = String(payload.person_id || "").trim();
+        const isVip = Boolean(payload.vip);
+        if (!targetPid) return NextResponse.json({ error: "缺少 person_id" }, { status: 400 });
+        const entry = s.entries.find((e) => e.person_id === targetPid);
+        if (!entry) return NextResponse.json({ error: "该成员不在当前场次中" }, { status: 404 });
+        const p = store.people.find((x) => x.id === targetPid);
+        const displayName = p?.name || entry.name_at_time;
+        if (isVip) entry.vip = true;
+        else delete entry.vip;
+        s.updated_at = nowIso;
+
+        appendLog(
+          store,
+          {
+            type: "toggle_vip",
+            session_id: s.id,
+            session_title: s.title,
+            person_id: targetPid,
+            person_name: displayName,
+            summary: isVip
+              ? `标记【${displayName}】本场 VIP 榜（+1 分 ·「${s.title}」）`
+              : `取消【${displayName}】本场 VIP 标记（-1 分 ·「${s.title}」）`,
+            note: note || undefined,
+          },
+          nowIso
+        );
       } else {
-        return NextResponse.json({ error: "无效操作 op，仅支持 add / remove" }, { status: 400 });
+        return NextResponse.json({ error: "无效操作 op，仅支持 add / remove / set_vip" }, { status: 400 });
       }
     } else if (action === "add_session_shot") {
-      // Attach newly uploaded screenshot(s) to an existing session
+      // Attach newly uploaded screenshot(s) to an existing session (roster or vip leaderboard)
       const sid = String(payload.session_id || "");
       const s = store.sessions.find((x) => x.id === sid);
       if (!s) return NextResponse.json({ error: "未找到对应场次" }, { status: 404 });
       const imageUrl = String(payload.image_url || "").trim();
       if (!imageUrl) return NextResponse.json({ error: "缺少截图地址" }, { status: 400 });
-      const squad = String(payload.squad || "").trim() || "补录截图";
+      const kind = payload.kind === "vip" ? ("vip" as const) : undefined;
+      const squad = String(payload.squad || "").trim() || (kind === "vip" ? "VIP榜" : "补录截图");
       const note = String(payload.note || "").trim();
       const shot: AttendanceShot = {
-        id: genId("webshot"),
+        id: genId(kind === "vip" ? "vipshot" : "webshot"),
         squad,
+        ...(kind ? { kind } : {}),
         captured_at: nowIso,
         image_url: imageUrl,
         names: [],
@@ -239,7 +269,7 @@ export async function POST(req: NextRequest) {
           type: "add_shot",
           session_id: s.id,
           session_title: s.title,
-          summary: `为「${s.title}」补传留档截图（${squad}）`,
+          summary: kind === "vip" ? `为「${s.title}」补传 VIP 榜截图（${squad}）` : `为「${s.title}」补传留档截图（${squad}）`,
           note: note || undefined,
         },
         nowIso
@@ -391,8 +421,10 @@ export async function POST(req: NextRequest) {
           const idx = s.entries.findIndex((e) => e.person_id === src.id);
           if (idx === -1) continue;
           const entry = s.entries[idx];
-          if (s.entries.some((e) => e.person_id === dst.id)) {
-            // dst already present in this session: just remove duplicate src entry
+          const existingDst = s.entries.find((e) => e.person_id === dst.id);
+          if (existingDst) {
+            // Preserve VIP bonus if either merged record earned VIP in this session
+            if (entry.vip) existingDst.vip = true;
             s.entries.splice(idx, 1);
           } else {
             entry.person_id = dst.id;
