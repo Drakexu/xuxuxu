@@ -379,6 +379,10 @@ export default function GmzzClient() {
   const [shotNote, setShotNote] = useState("");
   const shotFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Modal 6: Merge two sessions (e.g. undo accidental "开启新场次" after already capturing!)
+  const [mergeSourceSession, setMergeSourceSession] = useState<AttendanceSession | null>(null);
+  const [mergeTargetSessionId, setMergeTargetSessionId] = useState("");
+  const [mergeSessionNote, setMergeSessionNote] = useState("");
   // Modal 5: Rename / Merge / Collision-Split Person
   const [renamePersonId, setRenamePersonId] = useState<string | null>(null);
   const [renameMode, setRenameMode] = useState<"rename" | "merge">("rename");
@@ -941,6 +945,27 @@ export default function GmzzClient() {
         notify("已移入回收站（随时可恢复）");
       },
     });
+  };
+
+  const handleMergeSessionsSubmit = async () => {
+    if (!mergeSourceSession || !mergeTargetSessionId) {
+      notify("请选择要并入的目标场次");
+      return;
+    }
+    try {
+      await adminCall({
+        action: "merge_sessions",
+        source_id: mergeSourceSession.id,
+        target_id: mergeTargetSessionId,
+        note: mergeSessionNote.trim(),
+      });
+      setMergeSourceSession(null);
+      setMergeTargetSessionId("");
+      setMergeSessionNote("");
+      notify("已合并场次，原场次已保留在回收站中");
+    } catch (e: unknown) {
+      notify(e instanceof Error ? e.message : "合并场次失败");
+    }
   };
 
   const handleRestoreSession = async (sess: AttendanceSession) => {
@@ -1701,6 +1726,21 @@ export default function GmzzClient() {
                             <ImagePlus className="w-3.5 h-3.5" />
                             补传截图
                           </button>
+                          {activeSessionsAll.length >= 2 && (
+                            <button
+                              onClick={() => {
+                                setMergeSourceSession(sess);
+                                const firstOther = activeSessionsAll.find((x) => x.id !== sess.id);
+                                setMergeTargetSessionId(firstOther?.id || "");
+                                setMergeSessionNote("");
+                              }}
+                              title="合并到另一场（误点新场次时使用）"
+                              className="inline-flex items-center gap-1 min-h-[32px] px-2 py-1 text-xs rounded-md bg-[#1d1922] border border-[#382f27] text-[#c7b69b] hover:bg-[#27222d] cursor-pointer"
+                            >
+                              <GitMerge className="w-3.5 h-3.5" />
+                              合并场次
+                            </button>
+                          )}
                           <button
                             onClick={() => openEditMeta(sess)}
                             title="编辑标题/时间"
@@ -2777,6 +2817,72 @@ export default function GmzzClient() {
               >
                 <Check className="w-3.5 h-3.5" />
                 {busy ? "处理中..." : "确认执行"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 6: Merge Session into Another Session */}
+      {mergeSourceSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setMergeSourceSession(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-[#16131a] border border-[#4a3a25] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-[#2b2219]">
+              <h3 className="text-sm font-bold text-[#f1d596]">合并场次</h3>
+              <button onClick={() => setMergeSourceSession(null)} className="p-1 text-[#8e806b] hover:text-[#eee4d2] cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-xs">
+              <div className="rounded-lg bg-[#110e14] border border-[#32281d] p-2.5 text-[#c7b8a0] leading-relaxed">
+                将「<strong className="text-[#f1d596]">{mergeSourceSession.title}</strong>」（{mergeSourceSession.entries.length} 人，
+                {mergeSourceSession.shots.length} 张图）的名单、VIP 与截图全部并入目标场次；本场次会自动移入回收站留底。
+              </div>
+              <div>
+                <label className="block text-[#a89a84] mb-1">并入到目标场次</label>
+                <select
+                  value={mergeTargetSessionId}
+                  onChange={(e) => setMergeTargetSessionId(e.target.value)}
+                  className="w-full min-h-[38px] px-3 py-1.5 text-base sm:text-xs rounded-lg bg-[#0f0d12] border border-[#382d20] text-[#eee4d2]"
+                >
+                  {activeSessionsAll
+                    .filter((x) => x.id !== mergeSourceSession.id)
+                    .map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.title}（{formatShortDate(x.started_at)} · {x.entries.length}人）
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[#a89a84] mb-1">备注（选填）</label>
+                <input
+                  value={mergeSessionNote}
+                  onChange={(e) => setMergeSessionNote(e.target.value)}
+                  placeholder="如：误点开启新场次合并"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-base sm:text-xs rounded-lg bg-[#0f0d12] border border-[#382d20] text-[#eee4d2]"
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setMergeSourceSession(null)}
+                className="min-h-[38px] px-3.5 py-1.5 text-xs rounded-lg border border-[#382d20] text-[#a89a84] cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleMergeSessionsSubmit}
+                disabled={busy}
+                className="min-h-[38px] px-4 py-1.5 text-xs font-semibold rounded-lg bg-gradient-to-b from-[#d8b060] to-[#b58938] text-[#171108] cursor-pointer"
+              >
+                {busy ? "合并中..." : "确认合并"}
               </button>
             </div>
           </div>

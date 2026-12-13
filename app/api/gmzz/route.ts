@@ -368,6 +368,54 @@ export async function POST(req: NextRequest) {
         },
         nowIso
       );
+    } else if (action === "merge_sessions") {
+      // Merge source session (entries + VIP + shots) into target session; soft-trash source for safety!
+      const sourceId = String(payload.source_id || "").trim();
+      const targetId = String(payload.target_id || "").trim();
+      const note = String(payload.note || "").trim();
+      if (!sourceId || !targetId || sourceId === targetId) {
+        return NextResponse.json({ error: "请选择两个不同的场次合并" }, { status: 400 });
+      }
+      const src = store.sessions.find((x) => x.id === sourceId && !x.deleted_at);
+      const dst = store.sessions.find((x) => x.id === targetId && !x.deleted_at);
+      if (!src || !dst) return NextResponse.json({ error: "未找到要合并的场次" }, { status: 404 });
+
+      let addedMembers = 0;
+      for (const e of src.entries || []) {
+        const ex = dst.entries.find((d) => d.person_id === e.person_id);
+        if (ex) {
+          if (e.vip) ex.vip = true;
+        } else {
+          dst.entries.push({ ...e });
+          addedMembers++;
+        }
+      }
+      const existingShotUrls = new Set(dst.shots.map((sh) => sh.image_url));
+      for (const sh of src.shots || []) {
+        if (!existingShotUrls.has(sh.image_url)) {
+          dst.shots.push({ ...sh });
+          existingShotUrls.add(sh.image_url);
+        }
+      }
+      syncSessionMembers(store, dst);
+      dst.updated_at = nowIso;
+
+      // Soft-move merged source to Trash so archive is never lost
+      src.deleted_at = nowIso;
+      src.deleted_note = `已合并至「${dst.title}」`;
+      src.updated_at = nowIso;
+
+      appendLog(
+        store,
+        {
+          type: "merge_sessions",
+          session_id: dst.id,
+          session_title: dst.title,
+          summary: `合并场次：将「${src.title}」并入「${dst.title}」（新增 +${addedMembers} 人，原场次已移入回收站）`,
+          note: note || undefined,
+        },
+        nowIso
+      );
     } else if (action === "rename_or_merge_person") {
       /**
        * Unified person rename / merge / collision-split handler!

@@ -50,6 +50,7 @@ export interface AuditLogItem {
     | "merge_person"
     | "split_person"
     | "edit_session"
+    | "merge_sessions"
     | "trash_session"
     | "restore_session";
   session_id?: string;
