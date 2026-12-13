@@ -37,6 +37,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
+    if (action === "get_sync_config") {
+      const akId = process.env.GMZZ_OSS_AK_ID || "";
+      const akSec = process.env.GMZZ_OSS_AK_SECRET || "";
+      const bucket = process.env.GMZZ_OSS_BUCKET || "weekly-kit-cdn";
+      const endpoint = (process.env.GMZZ_OSS_ENDPOINT || "oss-cn-hangzhou.aliyuncs.com")
+        .replace(/^https?:\/\//, "")
+        .replace(/\/+$/, "");
+      if (!akId || !akSec) {
+        return NextResponse.json({ error: "服务端未配置 OSS 同步密钥" }, { status: 500 });
+      }
+      return NextResponse.json({
+        ok: true,
+        config: {
+          bucket,
+          endpoint,
+          access_key_id: akId,
+          access_key_secret: akSec,
+          dashboard_url: "https://www.xuxuxu.com/gmzz",
+        },
+      });
+    }
+
     const store = await fetchStoreFromOss();
     const nowIso = new Date().toISOString();
 
